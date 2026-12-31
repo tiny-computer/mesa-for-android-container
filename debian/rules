@@ -1,0 +1,100 @@
+#!/usr/bin/make -f
+# debian/rules for mesa-for-android-container on Debian 13 (trixie), arm64.
+#
+# Based on the Debian mesa 25.0.7-2+deb13u1 packaging shipped in the
+# adreno-debian-trixie branch, trimmed to the six runtime packages and
+# updated for Mesa 27 (removed meson options dropped, extra Vulkan drivers).
+#
+# Driver selection for containers on Android (arm64):
+#   gallium: freedreno (+kgsl) / panfrost / llvmpipe (for lavapipe) / zink / virgl
+#   vulkan:  freedreno = turnip, panfrost = panvk, swrast = lavapipe,
+#            virtio = venus
+
+include /usr/share/dpkg/pkg-info.mk
+
+DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
+
+LLVM_VERSION = 19
+export PATH := /usr/lib/llvm-$(LLVM_VERSION)/bin/:$(PATH)
+
+export DEB_BUILD_MAINT_OPTIONS = optimize=-lto
+DEB_CFLAGS_MAINT_APPEND := -Wall -g0
+DEB_CXXFLAGS_MAINT_APPEND := -Wall -g0
+DEB_LDFLAGS_MAINT_APPEND := -Wl,--no-keep-memory
+
+buildflags = $(shell \
+	DEB_CFLAGS_MAINT_APPEND='$(DEB_CFLAGS_MAINT_APPEND)' \
+	DEB_CXXFLAGS_MAINT_APPEND='$(DEB_CXXFLAGS_MAINT_APPEND)' \
+	dpkg-buildflags --export=configure)
+
+confflags = \
+	-Ddri-drivers-path=/usr/lib/$(DEB_HOST_MULTIARCH)/dri \
+	-Dplatforms=x11,wayland \
+	-Dgallium-drivers=freedreno,panfrost,llvmpipe,zink,virgl \
+	-Dvulkan-drivers=freedreno,panfrost,swrast,virtio \
+	-Dvulkan-layers= \
+	-Dglvnd=enabled \
+	-Dbuild-tests=false \
+	-Dglx=dri \
+	-Dglx-direct=true \
+	-Dgbm=enabled \
+	-Degl=enabled \
+	-Dgles1=disabled \
+	-Dgles2=enabled \
+	-Dllvm=enabled \
+	-Dlmsensors=enabled \
+	-Dgallium-extra-hud=true \
+	-Dgallium-rusticl=false \
+	-Dgallium-va=disabled \
+	-Dgallium-mediafoundation=disabled \
+	-Dteflon=false \
+	-Dlibunwind=disabled \
+	-Dmicrosoft-clc=disabled \
+	-Dvalgrind=disabled \
+	-Dfreedreno-kmds=kgsl \
+	-Dtools=[]
+
+override_dh_auto_configure:
+	$(buildflags) dh_auto_configure -- $(confflags)
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	dh_auto_install
+	debian/merge-vulkan-driver-manifests.sh debian/tmp
+	for file in debian/*.links.in; do \
+		sed -e"s,\$${DEB_HOST_MULTIARCH},$(DEB_HOST_MULTIARCH),g" \
+			$${file} > $${file%%.in}; \
+	done
+
+override_dh_install:
+	# Get rid of some files which aren't installed.
+	rm -f debian/tmp/usr/lib/*/libEGL_mesa.so debian/tmp/usr/lib/*/libGLX_mesa.so
+	rm -f debian/tmp/usr/lib/*/libgrl.a
+
+	# Drop files pulled in by meson fallback subprojects (wayland-protocols,
+	# libarchive) and development files not shipped by the runtime packages.
+	rm -rf debian/tmp/usr/share/wayland-protocols debian/tmp/usr/include/wayland-protocols
+	rm -f debian/tmp/usr/share/pkgconfig/wayland-protocols.pc
+	rm -f debian/tmp/usr/lib/*/pkgconfig/*.pc
+	rm -f debian/tmp/usr/bin/bsd*
+	rm -f debian/tmp/usr/lib/*/libarchive.so*
+	rm -rf debian/tmp/usr/include/GL debian/tmp/usr/include/EGL debian/tmp/usr/include/gbm
+	rm -f debian/tmp/usr/include/gbm*.h
+	rm -f debian/tmp/usr/lib/*/libgbm.so
+
+	# DRI modules (including the hardlinked ones) live in libgl1-mesa-dri.
+	install -m755 -d debian/libgl1-mesa-dri/usr/lib/$(DEB_HOST_MULTIARCH)/dri/
+	mv debian/tmp/usr/lib/$(DEB_HOST_MULTIARCH)/dri/*_dri.so \
+	   debian/libgl1-mesa-dri/usr/lib/$(DEB_HOST_MULTIARCH)/dri/
+
+	dh_install -a
+
+override_dh_shlibdeps:
+	dh_shlibdeps -- --ignore-missing-info
+
+override_dh_makeshlibs:
+	dh_makeshlibs -a -- -c0
+
+%:
+	dh $@ --builddirectory=build/ --buildsystem=meson
