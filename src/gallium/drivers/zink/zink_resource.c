@@ -293,6 +293,17 @@ create_bci(struct zink_screen *screen, const struct pipe_resource *templ, unsign
    bci.queueFamilyIndexCount = 0;
    bci.pQueueFamilyIndices = NULL;
    bci.size = templ->width0;
+   /* Workaround for a Venus host-side bounds bug: when a VkBuffer is bound as
+    * a vertex buffer with a non-zero offset, attribute fetches that end
+    * exactly at the bound the host derives from that binding (size - offset)
+    * read back as zero, dropping the last few dwords of the buffer.  zink
+    * binds one VkBuffer once per distinct attribute offset, so hitting this is
+    * just a matter of an attribute living at the end of an interleaved VBO.
+    * Keeping a 16-byte tail in the VkBuffer means no real data ever sits at
+    * the very end of the allocation; zink keeps using templ->width0 as the
+    * logical size everywhere else. */
+   if (zink_driver_is_venus(screen))
+      bci.size += 16;
    bci.flags = 0;
    assert(bci.size > 0);
 
