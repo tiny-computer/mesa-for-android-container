@@ -724,6 +724,17 @@ zink_init_screen_caps(struct zink_screen *screen)
    caps->multi_draw_indirect_partial_stride = false;
    caps->anisotropic_filter = screen->info.feats.features.samplerAnisotropy;
    caps->emulate_nonfixed_primitive_restart = true;
+
+   /* Workaround for a Venus host bug: vertex/instance fetch is clamped by
+    * floor((buffer_size - binding_offset) / stride), so any vertex buffer bound
+    * with a nonzero offset loses its last vertex/instance unless the buffer
+    * has extra slack at the end.  Mesa's VAO fast path folds every attribute's
+    * relative offset into pipe_vertex_buffer.buffer_offset, which makes nearly
+    * every draw hit this (e.g. zink binds one VkBuffer per attribute offset).
+    * The non-fast path keeps those offsets in pipe_vertex_element.src_offset,
+    * so all bindings use offset 0 and the fetch fits exactly in the buffer. */
+   if (zink_driver_is_venus(screen))
+      caps->allow_dynamic_vao_fastpath = false;
    {
       uint32_t modes = BITFIELD_BIT(MESA_PRIM_LINE_STRIP) |
          BITFIELD_BIT(MESA_PRIM_TRIANGLE_STRIP) |
